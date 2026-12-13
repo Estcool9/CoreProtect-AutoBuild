@@ -61,14 +61,82 @@ jobs:
           cache: maven
           cache-dependency-path: upstream/pom.xml
 
+      - name: Read build metadata
+        if: steps.check.outputs.changed == 'true'
+        id: metadata
+        working-directory: upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("pom.xml").getroot()
+          ns = {"m": "http://maven.apache.org/POM/4.0.0"}
+          get = lambda path: root.findtext(path, default="unknown", namespaces=ns)
+
+          core_version = get("m:version")
+          java_target = root.findtext("m:properties/m:maven.compiler.release", default="unknown", namespaces=ns)
+          paper_version = "unknown"
+          for dep in root.findall("m:dependencies/m:dependency", ns):
+              if (dep.findtext("m:groupId", default="", namespaces=ns) == "io.papermc.paper"
+                  and dep.findtext("m:artifactId", default="", namespaces=ns) == "paper-api"):
+                  paper_version = dep.findtext("m:version", default="unknown", namespaces=ns)
+                  break
+
+          with open("src/main/resources/plugin.yml", encoding="utf-8") as f:
+              plugin_yml = f.read()
+          with open("src/main/java/net/coreprotect/config/ConfigHandler.java", encoding="utf-8") as f:
+              config_java = f.read()
+
+          import re
+          api_match = re.search(r"(?m)^api-version:\s*['\"]?([^\s'\"#]+)", plugin_yml)
+          min_mc = re.search(r'MINECRAFT_VERSION\s*=\s*"([^"]+)"', config_java)
+          max_mc = re.search(r'LATEST_VERSION\s*=\s*"([^"]+)"', config_java)
+
+          values = {
+              "core_version": core_version,
+              "paper_api": paper_version,
+              "java_target": java_target,
+              "plugin_api": api_match.group(1) if api_match else "unknown",
+              "min_mc": min_mc.group(1) if min_mc else "unknown",
+              "max_mc": max_mc.group(1) if max_mc else "unknown",
+          }
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              for key, value in values.items():
+                  out.write(f"{key}={value}\n")
+          PY
+
+          echo "maven_version=$(mvn --version | head -n 1)" >> "$GITHUB_OUTPUT"
+          echo "java_runtime=$(java -XshowSettings:properties -version 2>&1 | awk -F'= ' '/java.version =/ {print $2; exit}')" >> "$GITHUB_OUTPUT"
+          echo "build_date=$(date -u '+%Y-%m-%d %H:%M:%S UTC')" >> "$GITHUB_OUTPUT"
+          echo "upstream_message=$(git log -1 --pretty=%s)" >> "$GITHUB_OUTPUT"
+
       - name: Build CoreProtect
         if: steps.check.outputs.changed == 'true'
         working-directory: upstream
         run: mvn -B -Dproject.branch=development verify
 
-      - name: Prepare release JAR
+      - name: Prepare release files
         if: steps.check.outputs.changed == 'true'
         id: jar
+        env:
+          CORE_VERSION: ${{ steps.metadata.outputs.core_version }}
+          PAPER_API: ${{ steps.metadata.outputs.paper_api }}
+          JAVA_RUNTIME: ${{ steps.metadata.outputs.java_runtime }}
+          JAVA_TARGET: ${{ steps.metadata.outputs.java_target }}
+          PLUGIN_API: ${{ steps.metadata.outputs.plugin_api }}
+          MIN_MC: ${{ steps.metadata.outputs.min_mc }}
+          MAX_MC: ${{ steps.metadata.outputs.max_mc }}
+          MAVEN_VERSION: ${{ steps.metadata.outputs.maven_version }}
+          BUILD_DATE: ${{ steps.metadata.outputs.build_date }}
+          SOURCE_SHA: ${{ steps.check.outputs.sha }}
+          SOURCE_BRANCH: master
+          BUILD_NUMBER: ${{ github.run_number }}
+          BUILD_ATTEMPT: ${{ github.run_attempt }}
+          SOURCE_MESSAGE: ${{ steps.metadata.outputs.upstream_message }}
         shell: bash
         run: |
           set -euo pipefail
@@ -90,25 +158,120 @@ jobs:
           fi
 
           mkdir -p dist
-          cp "${JARS[0]}" dist/CoreProtect-Development.jar
-          echo "path=dist/CoreProtect-Development.jar" >> "$GITHUB_OUTPUT"
+          cp "${JARS[0]}" "dist/CoreProtect-Development.jar"
 
-      - name: Write release notes
+          cat > dist/Build-Info.txt <<EOF
+          CoreProtect AutoBuild - Build information
+
+          CoreProtect version: ${CORE_VERSION}
+          Minecraft compatibility (upstream declared): ${MIN_MC} - ${MAX_MC}
+          Paper API dependency used to compile: ${PAPER_API}
+          Bukkit plugin api-version (minimum API): ${PLUGIN_API}
+
+          Build number: #${BUILD_NUMBER} (attempt ${BUILD_ATTEMPT})
+          Build date: ${BUILD_DATE}
+          Java runtime used for build: ${JAVA_RUNTIME}
+          Java compiler target: ${JAVA_TARGET}
+          Maven: ${MAVEN_VERSION}
+          Maven profile: development
+
+          Source repository: https://github.com/PlayPro/CoreProtect
+          Source branch: ${SOURCE_BRANCH}
+          Source commit: ${SOURCE_SHA}
+          Source commit message: ${SOURCE_MESSAGE}
+          Workflow run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+
+          Unofficial automated community development build. Not an official stable release.
+          Always back up your server and database before installing.
+          EOF
+
+          echo "path=dist/CoreProtect-Development.jar" >> "$GITHUB_OUTPUT"
+          echo "info_path=dist/Build-Info.txt" >> "$GITHUB_OUTPUT"
+
+      - name: Generate release notes
         if: steps.check.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ steps.check.outputs.sha }}
+          CORE_VERSION: ${{ steps.metadata.outputs.core_version }}
+          PAPER_API: ${{ steps.metadata.outputs.paper_api }}
+          JAVA_RUNTIME: ${{ steps.metadata.outputs.java_runtime }}
+          JAVA_TARGET: ${{ steps.metadata.outputs.java_target }}
+          PLUGIN_API: ${{ steps.metadata.outputs.plugin_api }}
+          MIN_MC: ${{ steps.metadata.outputs.min_mc }}
+          MAX_MC: ${{ steps.metadata.outputs.max_mc }}
+          MAVEN_VERSION: ${{ steps.metadata.outputs.maven_version }}
+          BUILD_DATE: ${{ steps.metadata.outputs.build_date }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          BUILD_ATTEMPT: ${{ github.run_attempt }}
+          SOURCE_MESSAGE: ${{ steps.metadata.outputs.upstream_message }}
         shell: bash
         run: |
-          cat > release-notes.md <<'NOTES'
-          Automated development build of the public CoreProtect source.
+          set -euo pipefail
 
-          - **Source repository:** https://github.com/PlayPro/CoreProtect
-          - **Source branch:** master
-          - **Source commit:** ${{ steps.check.outputs.sha }}
-          - **Build environment:** Java 25 and Maven
-          - **Build profile:** development
+          PREVIOUS_TAG=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 \
+            --json tagName,publishedAt \
+            | jq -r 'sort_by(.publishedAt) | reverse | map(select(.tagName | startswith("build-"))) | .[0].tagName // empty')
 
-          This is an unofficial community build, not an official stable release.
-          Back up your server and database, and test this build before production use.
-          NOTES
+          CHANGELOG=""
+          if [ -n "$PREVIOUS_TAG" ]; then
+            PREVIOUS_SHA="${PREVIOUS_TAG#build-}"
+            if git -C upstream fetch --quiet --deepen=200 origin master; then
+              if git -C upstream cat-file -e "${PREVIOUS_SHA}^{commit}" 2>/dev/null \
+                && git -C upstream merge-base --is-ancestor "$PREVIOUS_SHA" "$SOURCE_SHA"; then
+                CHANGELOG=$(git -C upstream log --no-merges --format='- %s (%h)' \
+                  -n 30 "${PREVIOUS_SHA}..${SOURCE_SHA}")
+              fi
+            fi
+          fi
+
+          if [ -z "$CHANGELOG" ]; then
+            CHANGELOG="- ${SOURCE_MESSAGE} (${SOURCE_SHA:0:7})"
+            CHANGELOG="$CHANGELOG"$'\n\n'"Full source history could not be compared automatically."
+          fi
+
+          cat > release-notes.md <<EOF
+          ## CoreProtect Community Edition ${CORE_VERSION} — Development Build #${BUILD_NUMBER}
+
+          Automatically built from the latest public `PlayPro/CoreProtect` source.
+
+          ### Versions and compatibility
+
+          | Item | Value |
+          |---|---|
+          | CoreProtect | ${CORE_VERSION} |
+          | Minecraft compatibility declared upstream | ${MIN_MC} – ${MAX_MC} |
+          | Paper API compile dependency | ${PAPER_API} |
+          | Bukkit `api-version` (minimum API) | ${PLUGIN_API} |
+          | Java runtime used to build | ${JAVA_RUNTIME} |
+          | Java compiler target | ${JAVA_TARGET} |
+          | Maven | ${MAVEN_VERSION} |
+          | Build profile | `development` |
+
+          > Minecraft compatibility is taken from CoreProtect's upstream source declarations. The Paper API dependency is the API version used at compile time; it is not, by itself, a complete compatibility guarantee for every server fork.
+
+          ### Build details
+
+          - Build: #${BUILD_NUMBER} (attempt ${BUILD_ATTEMPT})
+          - Built at: ${BUILD_DATE}
+          - Source branch: `master`
+          - Source commit: [`${SOURCE_SHA}`](https://github.com/PlayPro/CoreProtect/commit/${SOURCE_SHA})
+          - Source repository: https://github.com/PlayPro/CoreProtect
+          - Workflow run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+
+          ### Changes since previous build
+
+          ${CHANGELOG}
+
+          ### Downloads
+
+          - `CoreProtect-Development.jar` — plugin JAR
+          - `Build-Info.txt` — complete build metadata
+
+          ---
+
+          This is an unofficial community development build, not an official stable release. Back up your server and database, and test before production use.
+          EOF
 
       - name: Publish GitHub Release
         if: steps.check.outputs.changed == 'true'
@@ -120,8 +283,9 @@ jobs:
 
           gh release create "${{ steps.check.outputs.tag }}" \
             "${{ steps.jar.outputs.path }}" \
+            "${{ steps.jar.outputs.info_path }}" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "CoreProtect Development Build (${{ steps.check.outputs.short_sha }})" \
+            --title "CoreProtect ${{ steps.metadata.outputs.core_version }} — MC ${{ steps.metadata.outputs.min_mc }}-${{ steps.metadata.outputs.max_mc }} (Build #${{ github.run_number }})" \
             --notes-file release-notes.md \
             --latest
