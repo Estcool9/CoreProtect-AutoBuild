@@ -109,7 +109,7 @@ jobs:
                   out.write(f"{key}={value}\n")
           PY
 
-          echo "maven_version=$(mvn --version | head -n 1)" >> "$GITHUB_OUTPUT"
+          echo "maven_version=$(mvn --version | sed -n '1p')" >> "$GITHUB_OUTPUT"
           echo "java_runtime=$(java -XshowSettings:properties -version 2>&1 | awk -F'= ' '/java.version =/ {print $2; exit}')" >> "$GITHUB_OUTPUT"
           echo "build_date=$(date -u '+%Y-%m-%d %H:%M:%S UTC')" >> "$GITHUB_OUTPUT"
           echo "upstream_message=$(git log -1 --pretty=%s)" >> "$GITHUB_OUTPUT"
@@ -233,7 +233,7 @@ jobs:
           cat > release-notes.md <<EOF
           ## CoreProtect Community Edition ${CORE_VERSION} — Development Build #${BUILD_NUMBER}
 
-          Automatically built from the latest public `PlayPro/CoreProtect` source.
+          Automatically built from the latest public \`PlayPro/CoreProtect\` source.
 
           ### Versions and compatibility
 
@@ -242,11 +242,11 @@ jobs:
           | CoreProtect | ${CORE_VERSION} |
           | Minecraft compatibility declared upstream | ${MIN_MC} – ${MAX_MC} |
           | Paper API compile dependency | ${PAPER_API} |
-          | Bukkit `api-version` (minimum API) | ${PLUGIN_API} |
+          | Bukkit \`api-version\` (minimum API) | ${PLUGIN_API} |
           | Java runtime used to build | ${JAVA_RUNTIME} |
           | Java compiler target | ${JAVA_TARGET} |
           | Maven | ${MAVEN_VERSION} |
-          | Build profile | `development` |
+          | Build profile | \`development\` |
 
           > Minecraft compatibility is taken from CoreProtect's upstream source declarations. The Paper API dependency is the API version used at compile time; it is not, by itself, a complete compatibility guarantee for every server fork.
 
@@ -254,8 +254,8 @@ jobs:
 
           - Build: #${BUILD_NUMBER} (attempt ${BUILD_ATTEMPT})
           - Built at: ${BUILD_DATE}
-          - Source branch: `master`
-          - Source commit: [`${SOURCE_SHA}`](https://github.com/PlayPro/CoreProtect/commit/${SOURCE_SHA})
+          - Source branch: \`master\`
+          - Source commit: [\`${SOURCE_SHA}\`](https://github.com/PlayPro/CoreProtect/commit/${SOURCE_SHA})
           - Source repository: https://github.com/PlayPro/CoreProtect
           - Workflow run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
 
@@ -265,8 +265,8 @@ jobs:
 
           ### Downloads
 
-          - `CoreProtect-Development.jar` — plugin JAR
-          - `Build-Info.txt` — complete build metadata
+          - \`CoreProtect-Development.jar\` — plugin JAR
+          - \`Build-Info.txt\` — complete build metadata
 
           ---
 
